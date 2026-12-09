@@ -673,7 +673,7 @@ async function fetchFinnhub(symbol) {
     if (!res.ok) return null;
     const d = await res.json();
     if (!d || !d.c || d.c === 0) return null;
-    return { price: d.c, change: d.pc ? ((d.c - d.pc) / d.pc) * 100 : (d.dp || 0), t: d.t || null };
+    return { price: d.c, change: d.pc ? ((d.c - d.pc) / d.pc) * 100 : (d.dp || 0), t: d.t || null, pc: d.pc || null };
   } catch { return null; }
 }
 
@@ -721,6 +721,8 @@ const gapText = (st, named) => `${Math.abs(st.gapPct).toFixed(1)}% ` +
   (st.gapPct >= 0 ? (named ? 'מעל קו 200' : 'מעל הקו') : (named ? 'מתחת לקו 200' : 'מתחת לקו'));
 const sharePct = thirds => Math.round(thirds / 3 * PLAN_SHARE);
 const daysLeft = n => n === 1 ? 'עוד יום אחד' : `עוד ${n} ימים ברצף`;
+const soldText = from => from === 3 ? 'מוכרים את כל המניות'
+  : from === 2 ? `מוכרים את שני השלישים שנקנו (${sharePct(2)}% מהתיק)` : `מוכרים את השליש שנקנה (${sharePct(1)}% מהתיק)`;
 
 // Where we stand, in words: how much of the portfolio the plan puts in stocks,
 // then a short timeline — what happened, what comes next, and how far along
@@ -751,7 +753,12 @@ function renderPlan(st) {
   if (st.held === 3) {
     h += row('next' + (st.below ? ' alert' : ''), 'מוכרים הכל רק אם:', '3 ימים רצופים מתחת לקו', soFar(st.below, 3));
   } else {
-    h += row('past-exit', fmtDay(st.lastExit.date) + ' ·', 'יציאה: מכירת כל המניות', '3 ימים רצופים מתחת לקו');
+    // A fall on the way back sells what was bought: say when it was bought.
+    const bought = st.events.slice(0, st.events.indexOf(st.lastExit)).filter(e => e.type !== 'exit').pop();
+    const boughtOn = bought ? ` ב־${fmtDay(bought.date)}` : '';
+    const sold = st.lastExit.from === 3 ? 'מכירת כל המניות'
+      : st.lastExit.from === 2 ? `מכירת שני השלישים שנקנו${boughtOn}` : `מכירת השליש שנקנה${boughtOn}`;
+    h += row('past-exit', fmtDay(st.lastExit.date) + ' ·', `יציאה: ${sold}`, '3 ימים רצופים מתחת לקו');
     [
       { next: 'קונים שליש', later: '', past: 'קנייה: שליש ראשון', cond: 'אחרי 3 ימים רצופים מעל הקו', n: 3 },
       { next: 'קונים עוד שליש', later: 'אחר כך: עוד שליש', past: 'קנייה: שליש שני', cond: 'אחרי 10 ימים רצופים מעל הקו', n: 10 },
@@ -793,8 +800,8 @@ function planVerdict(st) {
   const last = st.events[st.events.length - 1];
   const fresh = last && st.index - last.i <= 4;
   if (fresh && last.type === 'exit')
-    return setVerdict('exit', '🚨', 'יציאה: מוכרים את המניות',
-      `המדד נסגר 3 ימים רצופים מתחת לקו 200, האחרון ב־${fmtDay(last.date)}. לפי התוכנית: מוכרים את כל המניות.`);
+    return setVerdict('exit', '🚨', last.from === 3 ? 'יציאה: מוכרים את המניות' : 'יציאה: מוכרים את מה שנקנה',
+      `המדד נסגר 3 ימים רצופים מתחת לקו 200, האחרון ב־${fmtDay(last.date)}. לפי התוכנית: ${soldText(last.from)}.`);
   // A close below since the buy turns it into a warning: that matters more now.
   if (fresh && !st.below) {
     const n = st.events.filter(e => e.i === last.i && e.type !== 'exit').length;
@@ -960,7 +967,16 @@ async function liveGSPC() {
   const spy = await fetchFinnhub('SPY');
   const lv = marketData && marketData.levels && marketData.levels.sp500;
   if (!spy || spy.price == null || !spy.t || !lv || !lv.ratio) return null;
-  return { level: spy.price * lv.ratio, change: spy.change, day: nyDay(spy.t), t: spy.t };
+  return { level: spy.price * lv.ratio, change: spy.change, day: nyDay(spy.t), t: spy.t,
+           prevLevel: spy.pc ? spy.pc * lv.ratio : null };
+}
+// Without a Finnhub key, the snapshot's own SPY quote stands in: taken by the
+// collector in the same run, after the close on its evening run.
+function snapGSPC(snap) {
+  const q = snap && snap.quotes && snap.quotes.SPY, lv = snap && snap.levels && snap.levels.sp500;
+  if (!q || q.value == null || !q.asOf || !lv || !lv.ratio) return null;
+  return { level: q.value * lv.ratio, change: q.change, day: nyDay(q.asOf), t: q.asOf,
+           prevLevel: q.prevClose ? q.prevClose * lv.ratio : null };
 }
 
 // Full daily series, held in memory so switching range costs no request.
@@ -1011,7 +1027,10 @@ async function loadSMA() {
     if (closes.length < 202) throw new Error('אין מספיק נתונים בקובץ היומי');
     // A live price is today's point, added after the last official close. Once
     // the official close for that day is in the file, it stands as it is.
-    const live = await liveGSPC();
+    const live = await liveGSPC() || snapGSPC(snap);
+    // The official close of the day before is often not posted yet: the quote's
+    // previous close fills it, so it is counted (strategy.js).
+    fillMissingClose(closes, stamps, live);
     const lastDay = new Date(stamps[stamps.length-1] * 1000).toISOString().slice(0, 10);
     let change, trading = false;
     if (live && live.day > lastDay) {

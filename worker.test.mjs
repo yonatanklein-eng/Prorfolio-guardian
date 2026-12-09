@@ -293,6 +293,24 @@ console.log('\n[15] Portfolio rules over the closes');
   check('the last five closes against the line, newest first',
         so.recent.length === 5 && so.recent[0].i === undefined && so.recent[0].gapPct < 0 &&
         so.recent[3].gapPct === 0 && so.recent[0].date > so.recent[1].date, so.recent);
+  check('an exit records how many thirds it sold', so.lastExit.from === 3, so.lastExit);
+
+  // The close FRED has not posted yet, filled from a quote's previous close.
+  const day = iso => Date.parse(iso + 'T00:00:00Z') / 1000;
+  const fill = (dates, levels, quote) => { const c = levels.slice(), t = dates.map(day); return { added: ctx.fillMissingClose(c, t, quote), c, t }; };
+  let f = fill(['2026-12-04', '2026-12-07'], [7297.1, 7222.5], { day: '2026-12-09', prevLevel: 7254.8 });
+  check('Monday on file, Wednesday trading: Tuesday comes from the previous close',
+        f.added.join() === '2026-12-08' && f.c.at(-1) === 7254.8 && f.t.at(-1) === day('2026-12-08'), f);
+  f = fill(['2026-12-04', '2026-12-07'], [7297.1, 7222.5], { day: '2026-12-08', prevLevel: 7222.5 });
+  check('nothing missing: nothing added', !f.added.length && f.c.length === 2, f);
+  f = fill(['2026-11-19'], [7175.8], { day: '2026-11-23', prevLevel: 6910.4 });
+  check('Thursday on file, Monday trading: Friday is filled across the weekend', f.added.join() === '2026-11-20', f);
+  f = fill(['2026-01-16'], [6900], { day: '2026-01-20', prevLevel: 6900 });
+  check('a holiday in between (the previous close is the one on file): nothing added', !f.added.length, f);
+  f = fill(['2026-12-03'], [7406], { day: '2026-12-08', prevLevel: 7222.5 });
+  check('two days missing: left alone, not guessed', !f.added.length, f);
+  check('no quote: nothing added', !fill(['2026-12-07'], [7222.5], null).added.length);
+
   const bounce = run([...out, 101, 101, 99, 101, 101]);
   check('a close below on the way back resets the count', bounce.held === 0 && bounce.above === 2, bounce);
   const in1 = [...out, 101, 101, 99, 101, 101, 101];
@@ -301,7 +319,7 @@ console.log('\n[15] Portfolio rules over the closes');
         s1.held === 1 && types(s1) === 'exit,buy1' && s1.today.join() === 'buy1', s1);
   const fall = run([...in1, 99, 99, 99]);
   check('three closes below on the way back sell what was bought',
-        fall.held === 0 && types(fall) === 'exit,buy1,exit', fall);
+        fall.held === 0 && types(fall) === 'exit,buy1,exit' && fall.lastExit.from === 1, fall);
   const nine = run([...in1, ...Array(6).fill(101)]);
   check('nine closes above: still one third', nine.held === 1 && nine.above === 9, nine);
   const quick = run([...in1, ...Array(7).fill(101)]);

@@ -38,8 +38,8 @@
       last = i;
       if (closes[i] < s200) { below++; above = 0; } else { above++; below = 0; }
       if (held > 0 && below >= 3) {
+        events.push({ i, date: stamps[i], type: 'exit', from: held });   // from: thirds sold
         held = 0;
-        events.push({ i, date: stamps[i], type: 'exit' });
         continue;
       }
       // Several steps can land on the same day: after a short dip the 50-day
@@ -75,5 +75,32 @@
     };
   }
 
+  // FRED posts a day's close the next morning, and the page adds today's price
+  // after the last close it has. In between, yesterday is simply missing: the
+  // day before it and today would count as consecutive. A quote carries
+  // yesterday's close, so it fills that one day. quote: { day: today's date in
+  // New York (YYYY-MM-DD), prevLevel: yesterday's close as an index level }.
+  // Only a gap of exactly one weekday is filled; a wider one is left alone
+  // rather than guessed. Returns the dates added.
+  function fillMissingClose(closes, stamps, quote) {
+    if (!quote || !quote.day || !(quote.prevLevel > 0) || !stamps.length) return [];
+    const last = new Date(stamps[stamps.length - 1] * 1000);
+    const between = [];
+    for (let d = new Date(last); ; ) {
+      d.setUTCDate(d.getUTCDate() + 1);
+      const iso = d.toISOString().slice(0, 10);
+      if (iso >= quote.day) break;
+      if (d.getUTCDay() % 6) between.push(iso);
+    }
+    if (between.length !== 1) return [];
+    // After a holiday the quote's previous close is the last close we already
+    // have; it scales back to the same level, to within the ratio's drift.
+    if (Math.abs(quote.prevLevel / closes[closes.length - 1] - 1) < 0.0001) return [];
+    closes.push(quote.prevLevel);
+    stamps.push(Date.parse(between[0] + 'T00:00:00Z') / 1000);
+    return between;
+  }
+
   root.strategyState = strategyState;
+  root.fillMissingClose = fillMissingClose;
 })(typeof window !== 'undefined' ? window : globalThis);
